@@ -1,8 +1,15 @@
-import { Entity, Column, PrimaryGeneratedColumn, OneToMany } from 'typeorm';
+import {
+  Entity,
+  Column,
+  PrimaryGeneratedColumn,
+  OneToMany,
+  CreateDateColumn,
+  UpdateDateColumn,
+} from 'typeorm';
 import { Attendant } from '../../attendants/entities/attendant.entity';
 import { Transaction } from '../../transactions/entities/transaction.entity';
+import { SalesClosure } from '../../sales-closures/entities/sales-closure.entity'; // Import SalesClosure
 
-// Define an enum for clarity, though string is also fine in DB
 export enum StationStatus {
   ACTIVE = 'active',
   INACTIVE = 'inactive',
@@ -20,13 +27,12 @@ export class Station {
   @Column()
   location: string;
 
-  // Add the status column
   @Column({
-    type: 'enum', // Use 'enum' type for predefined options
+    type: 'enum',
     enum: StationStatus,
-    default: StationStatus.ACTIVE, // Set a default value
+    default: StationStatus.ACTIVE,
   })
-  status: StationStatus; // Use the enum type here
+  status: StationStatus;
 
   @OneToMany(() => Attendant, (attendant) => attendant.station)
   attendants: Attendant[];
@@ -34,14 +40,13 @@ export class Station {
   @OneToMany(() => Transaction, (transaction) => transaction.station)
   transactions: Transaction[];
 
-  @Column({ type: 'timestamp', default: () => 'CURRENT_TIMESTAMP' })
+  // NEW: Add the OneToMany relationship for SalesClosure
+  @OneToMany(() => SalesClosure, (salesClosure) => salesClosure.station)
+  salesClosures: SalesClosure[];
+
+  @CreateDateColumn()
   createdAt: Date;
 
-  // Add an updatedAt column for better tracking
-  @Column({
-    type: 'timestamp',
-    default: () => 'CURRENT_TIMESTAMP',
-    onUpdate: 'CURRENT_TIMESTAMP',
-  })
-  updatedAt: Date; // TypeORM will automatically update this on save
+  @UpdateDateColumn()
+  updatedAt: Date;
 }

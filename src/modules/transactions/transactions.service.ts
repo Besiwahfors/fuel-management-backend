@@ -1,6 +1,12 @@
 // src/modules/transactions/transactions.service.ts
 
-import { Injectable, NotFoundException } from '@nestjs/common';
+import {
+  Injectable,
+  NotFoundException,
+  BadRequestException,
+  InternalServerErrorException,
+  Logger,
+} from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, Between, LessThanOrEqual, MoreThanOrEqual } from 'typeorm';
 import {
@@ -8,15 +14,19 @@ import {
   TransactionStatus,
   PaymentMethod,
   FuelType,
-} from './entities/transaction.entity'; // Import FuelType enum
+} from './entities/transaction.entity';
 import { CreateTransactionDto } from './dto/create-transaction.dto';
 import { User } from '../users/entities/user.entity';
 import { Station } from '../stations/entities/station.entity';
 import { Attendant } from '../attendants/entities/attendant.entity';
 import { DateRangeDto } from './dto/date-range.dto';
+import { KorbaService } from '../korba/korba.service';
+import { DeepPartial } from 'typeorm';
 
 @Injectable()
 export class TransactionsService {
+  private readonly logger = new Logger(TransactionsService.name);
+
   constructor(
     @InjectRepository(Transaction)
     private transactionsRepository: Repository<Transaction>,
@@ -26,6 +36,7 @@ export class TransactionsService {
     private stationsRepository: Repository<Station>,
     @InjectRepository(Attendant)
     private attendantsRepository: Repository<Attendant>,
+    private korbaService: KorbaService,
   ) {}
 
   async create(
@@ -45,45 +56,148 @@ export class TransactionsService {
         );
       }
 
-      const transaction = this.transactionsRepository.create({
+      const transactionPartial: DeepPartial<Transaction> = {
         ...createDto,
-        fuelType: createDto.fuelType,
-        user, // Assign the full user object
-        station, // Assign the full station object
-        attendant, // Assign the full attendant object
-        status: createDto.status || TransactionStatus.COMPLETED,
-      });
+        user,
+        station,
+        attendant,
+        status:
+          createDto.paymentMethod === PaymentMethod.MOMO
+            ? TransactionStatus.PENDING
+            : TransactionStatus.COMPLETED,
+        customerNumber: createDto.customerNumber || undefined,
+        mobileMoneyProvider: createDto.mobileMoneyProvider || undefined,
+        korbaTransactionId: undefined,
+        korbaRawResponse: undefined,
+      };
 
-      return await this.transactionsRepository.save(transaction);
+      let newTransaction =
+        this.transactionsRepository.create(transactionPartial);
+
+      if (createDto.paymentMethod === PaymentMethod.MOMO) {
+        if (!createDto.customerNumber || !createDto.mobileMoneyProvider) {
+          throw new BadRequestException(
+            'Customer number and mobile money provider are required for MoMo payments.',
+          );
+        }
+
+        newTransaction = await this.transactionsRepository.save(newTransaction);
+
+        const internalTransactionId = newTransaction.id;
+
+        let korbaNetworkCode: string;
+        switch (createDto.mobileMoneyProvider.toUpperCase()) {
+          case 'MTN':
+            korbaNetworkCode = 'MTN';
+            break;
+          case 'VODAFONE':
+            korbaNetworkCode = 'VOD';
+            break;
+          case 'AIRTELTIGO':
+            korbaNetworkCode = 'TIG';
+            break;
+          case 'VISA / MASTER CARD':
+            korbaNetworkCode = 'CRD';
+            break;
+          default:
+            throw new BadRequestException('Unsupported mobile money provider.');
+        }
+
+        try {
+          const korbaResult = await this.korbaService.initiateMomoPayment(
+            createDto.amount,
+            createDto.customerNumber,
+            korbaNetworkCode,
+            internalTransactionId.toString(),
+          );
+
+          newTransaction.korbaTransactionId = korbaResult.korbaTransactionId;
+          newTransaction.korbaRawResponse = korbaResult.korbaResponse;
+          await this.transactionsRepository.save(newTransaction);
+
+          return newTransaction;
+        } catch (korbaError) {
+          newTransaction.status = TransactionStatus.FAILED;
+          newTransaction.errorMessage =
+            korbaError.message || 'Failed to initiate payment with Korba.';
+
+          newTransaction.korbaRawResponse =
+            korbaError?.response?.data || korbaError.message;
+
+          await this.transactionsRepository.save(newTransaction);
+          this.logger.error(
+            `Korba initiation failed for transaction ${newTransaction.id}: ${newTransaction.errorMessage}`,
+            newTransaction.korbaRawResponse,
+          );
+          throw new InternalServerErrorException(newTransaction.errorMessage);
+        }
+      } else {
+        return await this.transactionsRepository.save(newTransaction);
+      }
     } catch (error: any) {
-      console.error('Error during transaction creation:', error.message); // Log the actual error
-
-      // Create a failed transaction record if something goes wrong
-      // Assign IDs directly to the foreign key columns instead of partial objects for relations
-      const failedTransaction = this.transactionsRepository.create({
-        amount: createDto.amount,
-        liters: createDto.liters,
-        paymentMethod: createDto.paymentMethod,
-        fuelType: createDto.fuelType,
-        // Assign IDs directly to the foreign key columns
-        userId: userId, // Assuming userId is available even if user lookup failed
-        stationId: createDto.stationId, // Assuming stationId is available
-        attendantId: createDto.attendantId, // Assuming attendantId is available
-        status: TransactionStatus.FAILED,
-        errorMessage:
-          error.message ||
-          'An unknown error occurred during transaction creation.',
-        // You might also want to explicitly set createdAt here if you want it distinct from the actual transaction
-        // createdAt: new Date(),
-      });
-
-      await this.transactionsRepository.save(failedTransaction);
-      // Re-throw the error so the controller can handle it (e.g., return 500 status)
+      this.logger.error(
+        `Error during transaction creation/payment initiation: ${error.message}`,
+        error.stack,
+      );
       throw error;
     }
   }
 
-  // ... rest of your service methods remain the same ...
+  async handleKorbaCallback(
+    korbaTransactionId: string,
+    status: string,
+    message: string,
+    amount: string,
+    hmac: string,
+    query: Record<string, any>,
+  ): Promise<void> {
+    this.logger.log(
+      `Received Korba Callback: ID: ${korbaTransactionId}, Status: ${status}, Message: ${message}, Amount: ${amount}`,
+    );
+
+    const isHmacValid = this.korbaService.verifyCallbackHmac(hmac, query);
+    if (!isHmacValid) {
+      this.logger.error(
+        `HMAC verification failed for callback with ID: ${korbaTransactionId}`,
+      );
+      return;
+    }
+
+    const transaction = await this.transactionsRepository.findOne({
+      where: { korbaTransactionId },
+    });
+
+    if (!transaction) {
+      this.logger.error(
+        `Transaction with Korba ID ${korbaTransactionId} not found.`,
+      );
+      return;
+    }
+
+    const callbackAmount = parseFloat(amount).toFixed(1);
+    const storedAmount = transaction.amount.toFixed(1);
+
+    if (callbackAmount !== storedAmount) {
+      this.logger.warn(
+        `Amount mismatch for transaction ${transaction.id}: Korba sent ${amount}, DB has ${transaction.amount}`,
+      );
+      transaction.errorMessage = `Amount mismatch: Korba ${amount}, App ${transaction.amount}`;
+      transaction.status = TransactionStatus.FAILED;
+    } else if (status.toUpperCase() === 'SUCCESS') {
+      transaction.status = TransactionStatus.COMPLETED;
+      transaction.errorMessage = undefined;
+    } else {
+      transaction.status = TransactionStatus.FAILED;
+      transaction.errorMessage =
+        message || 'Payment failed via Korba callback.';
+    }
+
+    await this.transactionsRepository.save(transaction);
+    this.logger.log(
+      `Transaction ${transaction.id} updated to status: ${transaction.status}`,
+    );
+  }
+
   findAll(
     paymentMethod?: PaymentMethod,
     status?: TransactionStatus,
@@ -287,17 +401,41 @@ export class TransactionsService {
     });
   }
 
-  findByAttendant(
+  async findByAttendant(
     attendantId: number,
     status?: TransactionStatus,
+    startDate?: string,
+    endDate?: string,
   ): Promise<Transaction[]> {
     const where: any = { attendant: { id: attendantId } };
     if (status) {
       where.status = status;
     }
+
+    if (startDate || endDate) {
+      const start = startDate ? new Date(startDate) : undefined;
+      const end = endDate ? new Date(endDate) : undefined;
+
+      if (start) {
+        start.setHours(0, 0, 0, 0);
+      }
+      if (end) {
+        end.setHours(23, 59, 59, 999);
+      }
+
+      if (start && end) {
+        where.createdAt = Between(start, end);
+      } else if (start) {
+        where.createdAt = MoreThanOrEqual(start);
+      } else if (end) {
+        where.createdAt = LessThanOrEqual(end);
+      }
+    }
+
     return this.transactionsRepository.find({
       where,
       relations: ['user', 'station', 'attendant'],
+      order: { createdAt: 'ASC' },
     });
   }
 }

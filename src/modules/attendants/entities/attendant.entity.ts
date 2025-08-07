@@ -10,6 +10,7 @@ import {
 } from 'typeorm';
 import { Station } from '../../stations/entities/station.entity';
 import { Transaction } from '../../transactions/entities/transaction.entity';
+import { SalesClosure } from '../../sales-closures/entities/sales-closure.entity'; // Import SalesClosure
 
 @Entity()
 export class Attendant {
@@ -38,6 +39,10 @@ export class Attendant {
 
   @OneToMany(() => Transaction, (transaction) => transaction.attendant)
   transactions: Transaction[];
+
+  // NEW: Add the OneToMany relationship for SalesClosure
+  @OneToMany(() => SalesClosure, (salesClosure) => salesClosure.attendant)
+  salesClosures: SalesClosure[];
 
   @CreateDateColumn()
   createdAt: Date;

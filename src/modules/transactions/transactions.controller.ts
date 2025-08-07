@@ -11,6 +11,8 @@ import {
   BadRequestException,
   ForbiddenException,
   NotFoundException,
+  HttpCode,
+  HttpStatus,
 } from '@nestjs/common';
 import { TransactionsService } from './transactions.service';
 import { CreateTransactionDto } from './dto/create-transaction.dto';
@@ -22,8 +24,8 @@ import {
   TransactionStatus,
 } from './entities/transaction.entity';
 import { FUEL_TYPES } from './fuel-types.constants';
-import { JwtPayload } from '../../common/interfaces/jwt-payload.interface'; // Ensure this is the updated interface
-import { UserRole } from '../users/interfaces/user.interface'; // To use UserRole enum
+import { JwtPayload } from '../../common/interfaces/jwt-payload.interface';
+import { UserRole } from '../users/interfaces/user.interface';
 
 @Controller('transactions')
 @UseGuards(AuthGuard('jwt'))
@@ -35,14 +37,24 @@ export class TransactionsController {
     @Body() createTransactionDto: CreateTransactionDto,
     @Req() req: Request,
   ) {
-    // Only Attendants can create transactions
     const authenticatedEntity = this.validateAuthenticatedAttendant(req);
     try {
-      // Pass the attendant's ID as the creator of the transaction
-      return await this.transactionsService.create(
+      const transaction = await this.transactionsService.create(
         createTransactionDto,
         authenticatedEntity.id,
       );
+      if (createTransactionDto.paymentMethod === PaymentMethod.MOMO) {
+        return {
+          message:
+            'Mobile Money payment initiated. Please check customer phone for prompt.',
+          transaction: {
+            id: transaction.id,
+            status: transaction.status,
+            amount: transaction.amount,
+          },
+        };
+      }
+      return transaction;
     } catch (error) {
       if (error instanceof NotFoundException) {
         throw new BadRequestException(error.message);
@@ -51,21 +63,53 @@ export class TransactionsController {
     }
   }
 
-  // === REPORTS ROUTES - MUST COME BEFORE :id ===
-  @Get('reports') // Specific route
+  @Get('korba-callback')
+  @HttpCode(HttpStatus.OK)
+  async handleKorbaCallback(
+    @Query('transaction_id') korbaTransactionId: string,
+    @Query('status') status: string,
+    @Query('message') message: string,
+    @Query('amount') amount: string,
+    @Query('hmac') hmac: string,
+    @Req() req: Request,
+  ) {
+    console.log('Incoming Korba Callback Query Params:', req.query);
+
+    try {
+      await this.transactionsService.handleKorbaCallback(
+        korbaTransactionId,
+        status,
+        message,
+        amount,
+        hmac,
+        req.query as Record<string, any>,
+      );
+      return { success: true, message: 'Callback processed successfully' };
+    } catch (error) {
+      console.error(
+        `Error processing Korba callback for ID ${korbaTransactionId}:`,
+        error.message,
+      );
+      return {
+        success: false,
+        message: 'Error processing callback internally',
+      };
+    }
+  }
+
+  @Get('reports')
   generateReport(@Query() dateRange: DateRangeDto, @Req() req: Request) {
-    this.validateAdminOrManager(req); // Only admins/managers should generate reports
+    this.validateAdminOrManager(req);
     return this.transactionsService.generateReport(dateRange);
   }
 
-  @Get('reports/fuel-type') // More specific route
+  @Get('reports/fuel-type')
   async getFuelTypeReport(
     @Query() dateRange: DateRangeDto,
     @Req() req: Request,
   ) {
-    this.validateAdminOrManager(req); // Only admins/managers should generate reports
+    this.validateAdminOrManager(req);
     const rawData = await this.transactionsService.getFuelTypeReport(dateRange);
-
     return rawData.map((item) => ({
       fuelType: item.fuelType.charAt(0) + item.fuelType.slice(1).toLowerCase(),
       totalAmount: Number(item.totalAmount),
@@ -73,14 +117,13 @@ export class TransactionsController {
     }));
   }
 
-  // === STATION & ATTENDANT SPECIFIC ROUTES - MUST COME BEFORE :id ===
   @Get('stations/:stationId')
   getTransactionsByStation(
     @Param('stationId') stationId: string,
     @Req() req: Request,
     @Query('status') status?: TransactionStatus,
   ) {
-    this.validateAdminOrManager(req); // Only admins/managers can view by station
+    this.validateAdminOrManager(req);
     return this.transactionsService.findByStation(
       this.parseId(stationId, 'Station'),
       status,
@@ -92,13 +135,13 @@ export class TransactionsController {
     @Param('attendantId') attendantId: string,
     @Req() req: Request,
     @Query('status') status?: TransactionStatus,
+    @Query('startDate') startDate?: string, // Added
+    @Query('endDate') endDate?: string, // Added
   ) {
     const authenticatedEntity = this.validateAuthenticatedEntity(req);
     const requestedAttendantId = this.parseId(attendantId, 'Attendant');
 
-    // Security check: If not admin/manager, ensure the ID matches the authenticated attendant's ID
     if (
-      // FIX: Added type casting for comparison
       (authenticatedEntity.role as UserRole) !== UserRole.ADMIN &&
       (authenticatedEntity.role as UserRole) !== UserRole.MANAGER &&
       authenticatedEntity.id !== requestedAttendantId
@@ -107,35 +150,34 @@ export class TransactionsController {
         'Unauthorized to view other attendant transactions',
       );
     }
-
     return this.transactionsService.findByAttendant(
       requestedAttendantId,
       status,
+      startDate, // Pass to service
+      endDate, // Pass to service
     );
   }
 
-  // === GENERAL ROUTES ===
-  @Get('fuel-types') // Specific route, could be above general ':id' or here
+  @Get('fuel-types')
   getFuelTypes() {
     return { types: FUEL_TYPES };
   }
 
-  @Get() // List all transactions (e.g., /transactions)
+  @Get()
   findAll(
     @Req() req: Request,
     @Query('paymentMethod') paymentMethod?: PaymentMethod,
     @Query('status') status?: TransactionStatus,
   ) {
-    this.validateAdminOrManager(req); // Only admins/managers can see all transactions
+    this.validateAdminOrManager(req);
     return this.transactionsService.findAll(paymentMethod, status);
   }
 
-  @Get(':id') // Wildcard ID route - MUST COME LAST AMONG GET ROUTES
+  @Get(':id')
   async findOne(@Param('id') id: string, @Req() req: Request) {
     const authenticatedEntity = this.validateAuthenticatedEntity(req);
     const transactionId = this.parseId(id, 'Transaction');
 
-    // Fetch the transaction first to get its associated attendant ID
     const transaction = await this.transactionsService.findOne(transactionId);
     if (!transaction) {
       throw new NotFoundException(
@@ -143,38 +185,26 @@ export class TransactionsController {
       );
     }
 
-    // Security check:
-    // 1. Admins/Managers can view any transaction.
-    // 2. Attendants can only view transactions they created.
     if (
-      // FIX: Added type casting for comparison
       (authenticatedEntity.role as UserRole) !== UserRole.ADMIN &&
       (authenticatedEntity.role as UserRole) !== UserRole.MANAGER
     ) {
-      // If the authenticated entity is an Attendant, check if the transaction belongs to them
       if (
-        // FIX: Added type casting for comparison
         (authenticatedEntity.role as UserRole) === UserRole.ATTENDANT &&
         transaction.attendant.id !== authenticatedEntity.id
       ) {
         throw new ForbiddenException('Unauthorized to view this transaction');
       } else {
-        // If it's some other non-admin/non-manager role not covered, deny
         throw new ForbiddenException('Unauthorized access');
       }
     }
-
     return transaction;
   }
 
-  // === PRIVATE HELPER METHODS ===
-
-  // Validates if the authenticated entity is an Admin or Manager
   private validateAdminOrManager(req: Request) {
     const entity = req.user as JwtPayload;
     if (
       !entity ||
-      // FIX: Added type casting for comparison
       ((entity.role as UserRole) !== UserRole.ADMIN &&
         (entity.role as UserRole) !== UserRole.MANAGER)
     ) {
@@ -182,11 +212,9 @@ export class TransactionsController {
     }
   }
 
-  // Validates if the authenticated entity is an Attendant
   private validateAuthenticatedAttendant(req: Request): JwtPayload {
     const entity = req.user as JwtPayload;
     if (!entity || (entity.role as UserRole) !== UserRole.ATTENDANT) {
-      // FIX: Added type casting for comparison
       throw new UnauthorizedException(
         'Only attendants are authorized to perform this action.',
       );
@@ -194,7 +222,6 @@ export class TransactionsController {
     return entity;
   }
 
-  // General validation for any authenticated entity (admin, manager, attendant)
   private validateAuthenticatedEntity(req: Request): JwtPayload {
     const entity = req.user as JwtPayload;
     if (!entity || !entity.id || !entity.role) {

@@ -5,6 +5,7 @@ import {
   IsNotEmpty,
   IsOptional,
   IsString,
+  Length,
 } from 'class-validator';
 import {
   PaymentMethod,
@@ -20,6 +21,10 @@ export class CreateTransactionDto {
   @IsNumber()
   @IsPositive()
   liters: number;
+
+  @IsNumber()
+  @IsPositive()
+  pricePerLiter: number;
 
   @IsEnum(PaymentMethod)
   paymentMethod: PaymentMethod;
@@ -43,10 +48,19 @@ export class CreateTransactionDto {
   @IsString()
   errorMessage?: string;
 
-  // --- ADD THIS NEW FIELD ---
   @IsOptional()
   @IsString()
-  // You might want more specific validation here, e.g., @Length(5, 20)
   couponCode?: string;
-  // --------------------------
+
+  @IsOptional()
+  @IsString()
+  @Length(10, 10, { message: 'Customer number must be 10 digits' })
+  customerNumber?: string;
+
+  @IsOptional()
+  @IsString()
+  @IsEnum(['MTN', 'VODAFONE', 'AIRTELTIGO'], {
+    message: 'Mobile network must be MTN, VODAFONE, or AIRTELTIGO',
+  })
+  mobileMoneyProvider?: string;
 }
