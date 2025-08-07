@@ -20,7 +20,7 @@ export class CreateTransactionDto {
 
   @IsNumber()
   @IsPositive()
-  liters: number;
+  quantity: number;
 
   @IsNumber()
   @IsPositive()
@@ -40,7 +40,6 @@ export class CreateTransactionDto {
   @IsNumber()
   attendantId: number;
 
-  // The userId is the link to the employer/manager
   @IsNotEmpty()
   @IsNumber()
   userId: number;

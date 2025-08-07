@@ -1,3 +1,4 @@
+// src/modules/korba/yefelpos.config.service.ts
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { AppConfig } from '../../config/configuration.interface';

@@ -1,19 +1,15 @@
 // src/modules/transactions/transactions.service.ts
-
 import {
   Injectable,
   NotFoundException,
   BadRequestException,
-  InternalServerErrorException,
-  Logger,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, Between, LessThanOrEqual, MoreThanOrEqual } from 'typeorm';
+import { Repository } from 'typeorm';
 import {
   Transaction,
-  TransactionStatus,
   PaymentMethod,
-  FuelType,
+  TransactionStatus,
 } from './entities/transaction.entity';
 import { CreateTransactionDto } from './dto/create-transaction.dto';
 import { User } from '../users/entities/user.entity';
@@ -21,12 +17,10 @@ import { Station } from '../stations/entities/station.entity';
 import { Attendant } from '../attendants/entities/attendant.entity';
 import { DateRangeDto } from './dto/date-range.dto';
 import { YefelposService } from '../korba/yefelpos.service';
-import { DeepPartial } from 'typeorm';
+import * as moment from 'moment-timezone';
 
 @Injectable()
 export class TransactionsService {
-  private readonly logger = new Logger(TransactionsService.name);
-
   constructor(
     @InjectRepository(Transaction)
     private transactionsRepository: Repository<Transaction>,
@@ -36,18 +30,27 @@ export class TransactionsService {
     private stationsRepository: Repository<Station>,
     @InjectRepository(Attendant)
     private attendantsRepository: Repository<Attendant>,
-    private yefelposService: YefelposService,
+    private readonly yefelposService: YefelposService,
   ) {}
 
+  /**
+   * Creates a new transaction.
+   * Handles both cash and Mobile Money payments.
+   * @param createTransactionDto The DTO for creating a transaction.
+   * @param attendantId The ID of the authenticated attendant from the JWT token.
+   * @returns The created transaction entity.
+   */
   async create(
-    createDto: CreateTransactionDto,
-    userId: number,
+    createTransactionDto: CreateTransactionDto,
+    attendantId: number,
   ): Promise<Transaction> {
+    const { userId, stationId } = createTransactionDto;
+
     try {
       const [user, station, attendant] = await Promise.all([
         this.usersRepository.findOneBy({ id: userId }),
-        this.stationsRepository.findOneBy({ id: createDto.stationId }),
-        this.attendantsRepository.findOneBy({ id: createDto.attendantId }),
+        this.stationsRepository.findOneBy({ id: stationId }),
+        this.attendantsRepository.findOneBy({ id: attendantId }),
       ]);
 
       if (!user || !station || !attendant) {
@@ -56,322 +59,243 @@ export class TransactionsService {
         );
       }
 
-      const transactionPartial: DeepPartial<Transaction> = {
-        ...createDto,
+      // Explicitly map fields, using pricePerLiter from the DTO
+      const newTransaction = this.transactionsRepository.create({
+        amount: createTransactionDto.amount,
+        quantity: createTransactionDto.quantity,
+        pricePerLiter: createTransactionDto.pricePerLiter,
+        paymentMethod: createTransactionDto.paymentMethod,
+        couponCode: createTransactionDto.couponCode,
+        fuelType: createTransactionDto.fuelType,
+        customerNumber: createTransactionDto.customerNumber,
+        mobileMoneyProvider: createTransactionDto.mobileMoneyProvider,
         user,
         station,
         attendant,
+        userId,
+        stationId,
+        attendantId,
         status:
-          createDto.paymentMethod === PaymentMethod.MOMO
+          createTransactionDto.paymentMethod === PaymentMethod.MOMO
             ? TransactionStatus.PENDING
             : TransactionStatus.COMPLETED,
-        customerNumber: createDto.customerNumber || undefined,
-        mobileMoneyProvider: createDto.mobileMoneyProvider || undefined,
-        korbaTransactionId: undefined,
-        korbaRawResponse: undefined,
-      };
+        transactionDate: new Date(),
+      });
 
-      let newTransaction =
-        this.transactionsRepository.create(transactionPartial);
+      const savedTransaction =
+        await this.transactionsRepository.save(newTransaction);
 
-      if (createDto.paymentMethod === PaymentMethod.MOMO) {
-        if (!createDto.customerNumber || !createDto.mobileMoneyProvider) {
+      if (savedTransaction.paymentMethod === PaymentMethod.MOMO) {
+        const payload = {
+          transaction_id: savedTransaction.id.toString(),
+          customer_number: savedTransaction.customerNumber,
+          amount: savedTransaction.amount,
+          mobile_network: savedTransaction.mobileMoneyProvider,
+          channel: 'app',
+        };
+
+        const momoResult =
+          await this.yefelposService.initiateMomoPayment(payload);
+
+        if (momoResult.status === 'success') {
+          savedTransaction.status = TransactionStatus.PENDING;
+          savedTransaction.korbaTransactionId = momoResult.korba_transaction_id;
+          savedTransaction.korbaRawResponse = momoResult;
+          await this.transactionsRepository.save(savedTransaction);
+        } else {
+          savedTransaction.status = TransactionStatus.FAILED;
+          savedTransaction.errorMessage = momoResult.message;
+          savedTransaction.korbaRawResponse = momoResult;
+          await this.transactionsRepository.save(savedTransaction);
           throw new BadRequestException(
-            'Customer number and mobile money provider are required for MoMo payments.',
+            'Mobile Money payment initiation failed: ' + momoResult.message,
           );
         }
-
-        newTransaction = await this.transactionsRepository.save(newTransaction);
-
-        let networkCode: string;
-        switch (createDto.mobileMoneyProvider.toUpperCase()) {
-          case 'MTN':
-            networkCode = 'mtn';
-            break;
-          case 'VODAFONE':
-            networkCode = 'vdf';
-            break;
-          case 'AIRTELTIGO':
-            networkCode = 'tgo';
-            break;
-          default:
-            throw new BadRequestException('Unsupported mobile money provider.');
-        }
-
-        try {
-          const yefelposResult = await this.yefelposService.initiatePayment(
-            createDto.amount,
-            createDto.customerNumber,
-            networkCode,
-            `INV-${newTransaction.id}`,
-          );
-
-          newTransaction.korbaTransactionId = yefelposResult.transactionId;
-          newTransaction.korbaRawResponse = JSON.stringify(
-            yefelposResult.rawResponse,
-          );
-          await this.transactionsRepository.save(newTransaction);
-
-          return newTransaction;
-        } catch (error) {
-          newTransaction.status = TransactionStatus.FAILED;
-          newTransaction.errorMessage = error.message;
-          await this.transactionsRepository.save(newTransaction);
-          this.logger.error(
-            `Yefelpos initiation failed for transaction ${newTransaction.id}: ${newTransaction.errorMessage}`,
-          );
-          throw new InternalServerErrorException(newTransaction.errorMessage);
-        }
-      } else {
-        return await this.transactionsRepository.save(newTransaction);
       }
-    } catch (error: any) {
-      this.logger.error(
-        `Error during transaction creation: ${error.message}`,
-        error.stack,
+
+      return savedTransaction;
+    } catch (error) {
+      console.error('Error during transaction creation:', error.message);
+      if (
+        error instanceof NotFoundException ||
+        error instanceof BadRequestException
+      ) {
+        throw error;
+      }
+      throw new BadRequestException(
+        'Failed to create transaction due to an unknown error.',
       );
-      throw error;
     }
   }
 
-  findAll(
+  /**
+   * Finds all transactions, with optional filtering by payment method and status.
+   * @param paymentMethod Optional payment method to filter by.
+   * @param status Optional transaction status to filter by.
+   * @returns An array of transactions.
+   */
+  async findAll(
     paymentMethod?: PaymentMethod,
     status?: TransactionStatus,
-    startDate?: string,
-    endDate?: string,
   ): Promise<Transaction[]> {
-    const where: any = {};
+    const queryBuilder = this.transactionsRepository
+      .createQueryBuilder('transaction')
+      .leftJoinAndSelect('transaction.user', 'user')
+      .leftJoinAndSelect('transaction.station', 'station')
+      .leftJoinAndSelect('transaction.attendant', 'attendant');
+
     if (paymentMethod) {
-      where.paymentMethod = paymentMethod;
+      queryBuilder.andWhere('transaction.paymentMethod = :paymentMethod', {
+        paymentMethod,
+      });
     }
+
     if (status) {
-      where.status = status;
+      queryBuilder.andWhere('transaction.status = :status', { status });
     }
 
-    if (startDate || endDate) {
-      const start = startDate ? new Date(startDate) : undefined;
-      const end = endDate ? new Date(endDate) : undefined;
-
-      if (start) {
-        start.setHours(0, 0, 0, 0);
-      }
-      if (end) {
-        end.setHours(23, 59, 59, 999);
-      }
-
-      if (start && end) {
-        where.createdAt = Between(start, end);
-      } else if (start) {
-        where.createdAt = MoreThanOrEqual(start);
-      } else if (end) {
-        where.createdAt = LessThanOrEqual(end);
-      }
-    }
-
-    return this.transactionsRepository.find({
-      where,
-      relations: ['user', 'station', 'attendant'],
-    });
+    return queryBuilder.getMany();
   }
 
-  findOne(id: number): Promise<Transaction | null> {
-    return this.transactionsRepository.findOne({
+  /**
+   * Finds a single transaction by its ID.
+   * @param id The ID of the transaction.
+   * @returns The transaction entity or null if not found.
+   */
+  async findOne(id: number): Promise<Transaction | null> {
+    const transaction = await this.transactionsRepository.findOne({
       where: { id },
       relations: ['user', 'station', 'attendant'],
     });
-  }
 
-  async generateReport(dateRange: DateRangeDto) {
-    const transactions = await this.getTransactionsInRange(dateRange);
-
-    const allFuelTypes = Object.values(FuelType);
-
-    const initialFuelState: Record<
-      FuelType,
-      { totalAmount: number; totalQuantity: number }
-    > = allFuelTypes.reduce(
-      (acc, type) => ({
-        ...acc,
-        [type]: { totalAmount: 0, totalQuantity: 0 },
-      }),
-      {} as Record<FuelType, { totalAmount: number; totalQuantity: number }>,
-    );
-
-    const breakdowns = transactions.reduce(
-      ({ fuel, payment }, t) => ({
-        fuel: {
-          ...fuel,
-          [t.fuelType]: {
-            totalAmount:
-              (fuel[t.fuelType]?.totalAmount || 0) + Number(t.amount),
-            totalQuantity:
-              (fuel[t.fuelType]?.totalQuantity || 0) + Number(t.liters),
-          },
-        },
-        payment: {
-          ...payment,
-          [t.paymentMethod]: (payment[t.paymentMethod] || 0) + Number(t.amount),
-        },
-      }),
-      { fuel: initialFuelState, payment: {} as Record<PaymentMethod, number> },
-    );
-
-    const recentTransactions = transactions
-      .sort(
-        (a, b) =>
-          new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
-      )
-      .slice(0, 10);
-
-    return {
-      totalSales: transactions.reduce((sum, t) => sum + Number(t.amount), 0),
-      fuelTypeBreakdown: Object.keys(breakdowns.fuel).map((fuelTypeKey) => {
-        const fuelType = fuelTypeKey as FuelType;
-        return {
-          fuelType: fuelType,
-          amount: breakdowns.fuel[fuelType].totalAmount,
-          quantity: breakdowns.fuel[fuelType].totalQuantity,
-        };
-      }),
-      paymentMethodBreakdown: Object.keys(breakdowns.payment).map(
-        (methodKey) => {
-          const method = methodKey as PaymentMethod;
-          return {
-            method: method,
-            count: breakdowns.payment[method],
-          };
-        },
-      ),
-      transactionCount: transactions.length,
-      recentTransactions: recentTransactions.map((t) => ({
-        id: t.id.toString(),
-        amount: Number(t.amount),
-        date: t.createdAt.toISOString().split('T')[0],
-        method: t.paymentMethod,
-      })),
-      ...dateRange,
-    };
-  }
-
-  async getFuelTypeReport(dateRange: DateRangeDto) {
-    const rawData = await this.transactionsRepository
-      .createQueryBuilder('transaction')
-      .select('transaction.fuelType', 'fuelType')
-      .addSelect('SUM(transaction.amount)', 'totalAmount')
-      .addSelect('SUM(transaction.quantity)', 'totalQuantity')
-      .where('transaction.createdAt BETWEEN :start AND :end', {
-        start: dateRange.startDate
-          ? new Date(dateRange.startDate)
-          : new Date(0),
-        end: dateRange.endDate ? new Date(dateRange.endDate) : new Date(),
-      })
-      .groupBy('transaction.fuelType')
-      .getRawMany();
-
-    const allFuelTypes = Object.values(FuelType);
-
-    return allFuelTypes.map((type) => {
-      const found = rawData.find((d: any) => d.fuelType === type);
-      return found
-        ? {
-            fuelType: type,
-            totalAmount: Number(found.totalAmount),
-            totalQuantity: Number(found.totalQuantity),
-          }
-        : {
-            fuelType: type,
-            totalAmount: 0,
-            totalQuantity: 0,
-          };
-    });
-  }
-
-  private async getTransactionsInRange(
-    dateRange: DateRangeDto,
-  ): Promise<Transaction[]> {
-    const where: any = {};
-
-    if (dateRange.startDate || dateRange.endDate) {
-      const startDate = dateRange.startDate
-        ? new Date(dateRange.startDate)
-        : undefined;
-      const endDate = dateRange.endDate
-        ? new Date(dateRange.endDate)
-        : undefined;
-
-      if (startDate) {
-        startDate.setHours(0, 0, 0, 0);
-      }
-      if (endDate) {
-        endDate.setHours(23, 59, 59, 999);
-      }
-
-      if (startDate && endDate) {
-        where.createdAt = Between(startDate, endDate);
-      } else if (startDate) {
-        where.createdAt = MoreThanOrEqual(startDate);
-      } else if (endDate) {
-        where.createdAt = LessThanOrEqual(endDate);
-      }
+    if (!transaction) {
+      throw new NotFoundException(`Transaction with ID ${id} not found`);
     }
 
-    return this.transactionsRepository.find({
-      where: where,
-      order: {
-        createdAt: 'DESC',
-      },
-    });
+    return transaction;
   }
 
-  findByStation(
-    stationId: number,
-    status?: TransactionStatus,
-  ): Promise<Transaction[]> {
-    const where: any = { station: { id: stationId } };
-    if (status) {
-      where.status = status;
-    }
-    return this.transactionsRepository.find({
-      where,
-      relations: ['user', 'station', 'attendant'],
-    });
-  }
-
+  /**
+   * Finds transactions by a specific attendant.
+   * @param attendantId The ID of the attendant.
+   * @param status Optional status to filter by.
+   * @param startDate Optional start date for filtering.
+   * @param endDate Optional end date for filtering.
+   * @returns An array of transactions.
+   */
   async findByAttendant(
     attendantId: number,
     status?: TransactionStatus,
     startDate?: string,
     endDate?: string,
   ): Promise<Transaction[]> {
-    const where: any = { attendant: { id: attendantId } };
+    const queryBuilder = this.transactionsRepository
+      .createQueryBuilder('transaction')
+      .where('transaction.attendantId = :attendantId', { attendantId })
+      .leftJoinAndSelect('transaction.user', 'user')
+      .leftJoinAndSelect('transaction.station', 'station')
+      .leftJoinAndSelect('transaction.attendant', 'attendant');
+
     if (status) {
-      where.status = status;
+      queryBuilder.andWhere('transaction.status = :status', { status });
     }
 
-    if (startDate || endDate) {
-      const start = startDate ? new Date(startDate) : undefined;
-      const end = endDate ? new Date(endDate) : undefined;
-
-      if (start) {
-        start.setHours(0, 0, 0, 0);
-      }
-      if (end) {
-        end.setHours(23, 59, 59, 999);
-      }
-
-      if (start && end) {
-        where.createdAt = Between(start, end);
-      } else if (start) {
-        where.createdAt = MoreThanOrEqual(start);
-      } else if (end) {
-        where.createdAt = LessThanOrEqual(end);
-      }
+    if (startDate && endDate) {
+      const start = moment
+        .tz(startDate, 'YYYY-MM-DD', 'Africa/Accra')
+        .startOf('day')
+        .toDate();
+      const end = moment
+        .tz(endDate, 'YYYY-MM-DD', 'Africa/Accra')
+        .endOf('day')
+        .toDate();
+      queryBuilder.andWhere('transaction.createdAt BETWEEN :start AND :end', {
+        start,
+        end,
+      });
     }
 
-    return this.transactionsRepository.find({
-      where,
-      relations: ['user', 'station', 'attendant'],
-      order: { createdAt: 'ASC' },
-    });
+    return queryBuilder.getMany();
+  }
+
+  /**
+   * Finds transactions by a specific station.
+   * @param stationId The ID of the station.
+   * @param status Optional status to filter by.
+   * @returns An array of transactions.
+   */
+  async findByStation(
+    stationId: number,
+    status?: TransactionStatus,
+  ): Promise<Transaction[]> {
+    const queryBuilder = this.transactionsRepository
+      .createQueryBuilder('transaction')
+      .where('transaction.stationId = :stationId', { stationId })
+      .leftJoinAndSelect('transaction.user', 'user')
+      .leftJoinAndSelect('transaction.station', 'station')
+      .leftJoinAndSelect('transaction.attendant', 'attendant');
+
+    if (status) {
+      queryBuilder.andWhere('transaction.status = :status', { status });
+    }
+
+    return queryBuilder.getMany();
+  }
+
+  /**
+   * Generates a comprehensive report for all transactions within a date range.
+   * @param dateRange The date range for the report.
+   * @returns A detailed report object.
+   */
+  async generateReport(dateRange: DateRangeDto): Promise<any> {
+    const { startDate, endDate } = dateRange;
+    const reportQueryBuilder = this.transactionsRepository
+      .createQueryBuilder('transaction')
+      .select('SUM(transaction.amount)', 'totalRevenue')
+      .addSelect('SUM(transaction.quantity)', 'totalQuantitySold')
+      .addSelect('AVG(transaction.pricePerLiter)', 'averagePricePerLiter')
+      .addSelect('COUNT(transaction.id)', 'totalTransactions');
+
+    if (startDate && endDate) {
+      reportQueryBuilder.where(
+        'transaction.createdAt BETWEEN :start AND :end',
+        {
+          start: new Date(startDate),
+          end: new Date(endDate),
+        },
+      );
+    }
+
+    const reportData = await reportQueryBuilder.getRawOne();
+    return reportData;
+  }
+
+  /**
+   * Generates a report grouped by fuel type within a date range.
+   * @param dateRange The date range for the report.
+   * @returns An array of report data grouped by fuel type.
+   */
+  async getFuelTypeReport(dateRange: DateRangeDto): Promise<any[]> {
+    const { startDate, endDate } = dateRange;
+    const reportQueryBuilder = this.transactionsRepository
+      .createQueryBuilder('transaction')
+      .select('transaction.fuelType', 'fuelType')
+      .addSelect('SUM(transaction.amount)', 'totalAmount')
+      .addSelect('SUM(transaction.quantity)', 'totalQuantity')
+      .addSelect('COUNT(transaction.id)', 'totalTransactions')
+      .groupBy('transaction.fuelType')
+      .orderBy('totalAmount', 'DESC');
+
+    if (startDate && endDate) {
+      reportQueryBuilder.where(
+        'transaction.createdAt BETWEEN :start AND :end',
+        {
+          start: new Date(startDate),
+          end: new Date(endDate),
+        },
+      );
+    }
+
+    return reportQueryBuilder.getRawMany();
   }
 }

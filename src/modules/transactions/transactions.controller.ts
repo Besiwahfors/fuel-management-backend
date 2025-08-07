@@ -1,3 +1,5 @@
+// src/modules/transactions/transactions.controller.ts
+
 import {
   Controller,
   Post,
@@ -23,7 +25,7 @@ import {
 } from './entities/transaction.entity';
 import { FUEL_TYPES } from './fuel-types.constants';
 import { JwtPayload } from '../../common/interfaces/jwt-payload.interface';
-import { UserRole } from '../users/entities/user.entity'; // Corrected import path
+import { UserRole } from '../users/entities/user.entity';
 
 @Controller('transactions')
 @UseGuards(AuthGuard('jwt'))
@@ -35,11 +37,11 @@ export class TransactionsController {
     @Body() createTransactionDto: CreateTransactionDto,
     @Req() req: Request,
   ) {
-    const authenticatedEntity = this.validateAuthenticatedAttendant(req);
+    const authenticatedAttendant = this.validateAuthenticatedAttendant(req);
     try {
       const transaction = await this.transactionsService.create(
         createTransactionDto,
-        authenticatedEntity.id,
+        authenticatedAttendant.id,
       );
       if (createTransactionDto.paymentMethod === PaymentMethod.MOMO) {
         return {

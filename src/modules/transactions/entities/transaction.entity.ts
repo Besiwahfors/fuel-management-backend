@@ -12,16 +12,16 @@ import { Station } from '../../stations/entities/station.entity';
 import { Attendant } from '../../attendants/entities/attendant.entity';
 
 export enum PaymentMethod {
-  CASH = 'cash',
-  MOMO = 'momo',
-  COUPON = 'coupon',
+  CASH = 'CASH',
+  MOMO = 'MOMO',
+  COUPON = 'COUPON',
 }
 
 export enum FuelType {
-  PETROL = 'petrol',
-  DIESEL = 'diesel',
-  PREMIUM = 'premium',
-  ELECTRIC = 'electric',
+  PETROL = 'PETROL',
+  DIESEL = 'DIESEL',
+  PREMIUM = 'PREMIUM',
+  ELECTRIC = 'ELECTRIC',
 }
 
 export enum TransactionStatus {
@@ -38,8 +38,9 @@ export class Transaction {
   @Column({ type: 'decimal', precision: 10, scale: 2 })
   amount: number;
 
-  @Column({ type: 'decimal', precision: 10, scale: 2, name: 'quantity' })
-  liters: number;
+  // The property name is 'quantity' to match the database column.
+  @Column({ type: 'decimal', precision: 10, scale: 2 })
+  quantity: number;
 
   @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true })
   pricePerLiter: number;
@@ -65,10 +66,10 @@ export class Transaction {
   mobileMoneyProvider: string;
 
   @Column({ type: 'varchar', length: 255, nullable: true, unique: true })
-  korbaTransactionId: string; // This will store YOUR internal transaction ID (the 'id' column)
-  // sent to Korba as `transaction_id` in the collect API.
+  korbaTransactionId: string;
 
-  @Column({ type: 'json', nullable: true }) // Corrected: Changed 'jsonb' to 'json' for MySQL
+  // Corrected: Using 'json' for MySQL
+  @Column({ type: 'json', nullable: true })
   korbaRawResponse?: any;
   // -------------------------------------------
 
@@ -76,25 +77,28 @@ export class Transaction {
   @JoinColumn({ name: 'userId' })
   user: User;
 
-  @Column({ nullable: true })
+  // This should not be nullable as it's a required field for a transaction
+  @Column({ nullable: false })
   userId: number;
 
   @ManyToOne(() => Station, (station) => station.transactions, {
-    nullable: true,
+    nullable: false,
   })
   @JoinColumn({ name: 'stationId' })
   station: Station;
 
-  @Column({ nullable: true })
+  // This should not be nullable as it's a required field for a transaction
+  @Column({ nullable: false })
   stationId: number;
 
   @ManyToOne(() => Attendant, (attendant) => attendant.transactions, {
-    nullable: true,
+    nullable: false,
   })
   @JoinColumn({ name: 'attendantId' })
   attendant: Attendant;
 
-  @Column({ nullable: true })
+  // This should not be nullable as it's a required field for a transaction
+  @Column({ nullable: false })
   attendantId: number;
 
   @CreateDateColumn()

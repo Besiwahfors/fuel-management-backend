@@ -1,3 +1,5 @@
+// src/modules/korba/yefelpos.service.ts
+
 import {
   Injectable,
   InternalServerErrorException,
@@ -12,50 +14,68 @@ export class YefelposService {
 
   constructor(private korbaConfig: KorbaConfigService) {}
 
-  async initiatePayment(
-    amount: number,
-    momoNumber: string,
-    networkValue: string,
-    invoiceNumber: string,
-  ): Promise<{
-    success: boolean;
+  /**
+   * Initiates a Mobile Money payment via the Yefelpos API.
+   * @param payload The payment details including transaction_id, customer_number, amount, and mobile_network.
+   * @returns An object containing the status of the payment initiation and any relevant response data.
+   */
+  async initiateMomoPayment(payload: {
+    transaction_id: string;
+    customer_number: string;
+    amount: number;
+    mobile_network: string;
+    channel: string;
+  }): Promise<{
+    status: string;
     message: string;
-    transactionId: string;
-    rawResponse?: any;
+    korba_transaction_id: string;
   }> {
-    const endpointUrl = `${this.korbaConfig.yefelposBaseUrl}app_pay.php`;
+    const endpointUrl = `${this.korbaConfig.yefelposBaseUrl}/app_pay.php`;
 
-    // Construct the URL with all the query parameters
     const params = {
-      network: networkValue,
-      momonumber: momoNumber,
-      amount: amount.toFixed(2),
+      network: payload.mobile_network,
+      momonumber: payload.customer_number,
+      amount: payload.amount.toFixed(2),
       company_id: String(this.korbaConfig.clientId),
-      invoicenumber: invoiceNumber,
+      invoicenumber: payload.transaction_id,
     };
 
     try {
       this.logger.debug(
-        `Yefelpos payment initiation request: ${endpointUrl}?${new URLSearchParams(params).toString()}`,
+        `Yefelpos payment initiation request: ${endpointUrl}?${new URLSearchParams(
+          params,
+        ).toString()}`,
       );
 
       const response = await axios.get(endpointUrl, { params });
 
+      // The API returns a raw string like "success*YF84608705148707-25\n"
+      // We need to handle this string instead of expecting a JSON object.
+      const responseData = response.data;
       this.logger.debug(
-        `Yefelpos payment initiation response: ${JSON.stringify(response.data)}`,
+        `Yefelpos payment initiation response: ${JSON.stringify(responseData)}`,
       );
 
-      const responseData = response.data;
-      if (responseData && responseData.success === true) {
-        return {
-          success: true,
-          message: responseData.message,
-          transactionId: responseData.transaction_id,
-          rawResponse: responseData,
-        };
+      // We expect a string formatted as "status*transactionId"
+      if (typeof responseData === 'string' && responseData.includes('*')) {
+        const [status, korbaTransactionId] = responseData.trim().split('*');
+
+        if (status === 'success') {
+          return {
+            status: 'success',
+            message: 'Payment initiation successful.',
+            korba_transaction_id: korbaTransactionId,
+          };
+        } else {
+          // If status is not 'success', it's a failure
+          const errorMessage = `Yefelpos payment initiation failed. Status: ${status}`;
+          this.logger.error(`Yefelpos API indicated failure: ${errorMessage}`);
+          throw new InternalServerErrorException(errorMessage);
+        }
       } else {
+        // Handle unexpected response format
         const errorMessage =
-          responseData?.message || 'Yefelpos payment initiation failed.';
+          'Yefelpos API returned an unexpected response format.';
         this.logger.error(`Yefelpos API indicated failure: ${errorMessage}`);
         throw new InternalServerErrorException(errorMessage);
       }
@@ -63,55 +83,6 @@ export class YefelposService {
       this.logger.error(`Error initiating Yefelpos payment: ${error.message}`);
       throw new InternalServerErrorException(
         'Failed to connect to Yefelpos or process payment.',
-      );
-    }
-  }
-
-  async confirmPayment(
-    transactionId: string,
-    networkValue: string,
-    contact: string,
-    amount: number,
-    user: string,
-    invoiceNumber: string,
-    momoNumber: string,
-    transacttIdd: string,
-  ): Promise<{ success: boolean; message: string; rawResponse?: any }> {
-    const endpointUrl = `${this.korbaConfig.yefelposBaseUrl}app_confirm_pay.php`;
-
-    // Construct the URL with all the query parameters
-    const params = {
-      transaction_id: transactionId,
-      network: networkValue,
-      contact: contact,
-      company_id: String(this.korbaConfig.clientId),
-      amount: amount.toFixed(2),
-      user: user,
-      invoicenumber: invoiceNumber,
-      momo: momoNumber,
-      transactt_idd: transacttIdd,
-    };
-
-    try {
-      const response = await axios.get(endpointUrl, { params });
-      const responseData = response.data;
-
-      if (responseData && responseData.success === true) {
-        return {
-          success: true,
-          message: responseData.message,
-          rawResponse: responseData,
-        };
-      } else {
-        const errorMessage =
-          responseData?.message || 'Yefelpos payment confirmation failed.';
-        this.logger.error(`Yefelpos API indicated failure: ${errorMessage}`);
-        throw new InternalServerErrorException(errorMessage);
-      }
-    } catch (error) {
-      this.logger.error(`Error confirming Yefelpos payment: ${error.message}`);
-      throw new InternalServerErrorException(
-        'Failed to connect to Yefelpos to confirm payment.',
       );
     }
   }
