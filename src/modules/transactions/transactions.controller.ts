@@ -1,5 +1,3 @@
-// C:\Users\pribe\fuel-management-backend\src\modules\transactions\transactions.controller.ts
-
 import {
   Controller,
   Post,
@@ -25,7 +23,7 @@ import {
 } from './entities/transaction.entity';
 import { FUEL_TYPES } from './fuel-types.constants';
 import { JwtPayload } from '../../common/interfaces/jwt-payload.interface';
-import { UserRole } from '../users/interfaces/user.interface';
+import { UserRole } from '../users/entities/user.entity'; // Corrected import path
 
 @Controller('transactions')
 @UseGuards(AuthGuard('jwt'))

@@ -16,7 +16,7 @@ import { UpdateStationDto } from './dto/update-station.dto'; // Ensure this DTO 
 import { AuthGuard } from '@nestjs/passport';
 import { RolesGuard } from '../../common/guards/roles.guard';
 import { Roles } from '../../common/decorators/roles.decorator';
-import { UserRole } from '../users/interfaces/user.interface';
+import { UserRole } from '../users/entities/user.entity'; // Corrected import path
 
 @Controller('stations')
 @UseGuards(AuthGuard('jwt'), RolesGuard)

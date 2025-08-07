@@ -1,16 +1,11 @@
-import { UserRole as UserRoleEnum } from '../entities/user.entity'; // Import enum from entity
+import { UserRole } from '../entities/user.entity';
+import { PermissionType } from '../../permissions/entities/permission.entity';
 
-export enum UserRole {
-  ADMIN = 'admin',
-  MANAGER = 'manager',
-  ATTENDANT = 'attendant',
-}
-
-// Interface for the user object expected in NestJS Request (after JWT authentication)
 export interface RequestUser {
   id: number;
-  email: string;
-  role: UserRoleEnum; // Use the enum from the entity for consistency
-  stationId?: number | null; // stationId can be null for ADMINs or unassigned managers
-  // Add any other properties included in your JWT payload, e.g., 'iat', 'exp'
+  email?: string; // Make email optional or ensure it's always present
+  username?: string; // Add username property
+  role: UserRole;
+  stationId?: number | null;
+  permissions?: { type: PermissionType; isAllowed: boolean }[];
 }

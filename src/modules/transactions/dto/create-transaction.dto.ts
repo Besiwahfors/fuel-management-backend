@@ -40,6 +40,11 @@ export class CreateTransactionDto {
   @IsNumber()
   attendantId: number;
 
+  // The userId is the link to the employer/manager
+  @IsNotEmpty()
+  @IsNumber()
+  userId: number;
+
   @IsOptional()
   @IsEnum(TransactionStatus)
   status?: TransactionStatus;

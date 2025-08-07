@@ -9,6 +9,7 @@ import { TransactionsModule } from './modules/transactions/transactions.module';
 import { SettingsModule } from './modules/settings/settings.module';
 import { YefelposModule } from './modules/korba/yefelpos.module';
 import { SalesClosuresModule } from './modules/sales-closures/sales-closures.module';
+import { PermissionsModule } from './modules/permissions/permissions.module';
 import * as Joi from 'joi';
 import { AppConfig } from './config/configuration.interface';
 
@@ -43,11 +44,11 @@ import { AppConfig } from './config/configuration.interface';
       imports: [ConfigModule],
       useFactory: (config: ConfigService<AppConfig>) => ({
         type: 'mysql',
-        host: config.get('DB_HOST', { infer: true }),
-        port: config.get('DB_PORT', { infer: true }),
-        username: config.get('DB_USERNAME', { infer: true }),
-        password: config.get('DB_PASSWORD', { infer: true }),
-        database: config.get('DB_DATABASE', { infer: true }),
+        host: config.get('DB_HOST', { infer: true }) as string,
+        port: config.get('DB_PORT', { infer: true }) as number,
+        username: config.get('DB_USERNAME', { infer: true }) as string,
+        password: config.get('DB_PASSWORD', { infer: true }) as string,
+        database: config.get('DB_DATABASE', { infer: true }) as string,
         entities: [__dirname + '/**/*.entity{.ts,.js}'],
         synchronize: config.get('NODE_ENV', { infer: true }) === 'development',
         logging: config.get('NODE_ENV', { infer: true }) === 'development',
@@ -67,6 +68,7 @@ import { AppConfig } from './config/configuration.interface';
     SettingsModule,
     YefelposModule,
     SalesClosuresModule,
+    PermissionsModule,
   ],
 })
 export class AppModule {}

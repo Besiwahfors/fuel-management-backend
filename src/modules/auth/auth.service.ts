@@ -12,6 +12,7 @@ import { AttendantLoginDto } from './dto/attendant-login.dto';
 import { ConfigService } from '@nestjs/config';
 import { AuthResponseDto } from './dto/auth-response.dto';
 import { Attendant } from '../attendants/entities/attendant.entity';
+// import { User } from '../users/entities/user.entity'; // Removed unused import
 
 @Injectable()
 export class AuthService {
@@ -121,6 +122,7 @@ export class AuthService {
       throw new UnauthorizedException('Invalid password');
     }
 
+    // Use user.email for the payload as 'username' might not exist on the User entity
     const payload = { email: user.email, sub: user.id, role: user.role };
     const secret = this.configService.getOrThrow<string>('JWT_SECRET');
     const expiresIn = this.configService.getOrThrow<string>('JWT_EXPIRES_IN');

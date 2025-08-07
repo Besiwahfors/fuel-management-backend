@@ -10,7 +10,6 @@ import {
   Req,
   NotFoundException,
   Patch,
-  // NEW: Import these exceptions
   UnauthorizedException,
   ForbiddenException,
 } from '@nestjs/common';
@@ -20,9 +19,9 @@ import { UpdateAttendantDto } from './dto/update-attendant.dto';
 import { AuthGuard } from '@nestjs/passport';
 import { RolesGuard } from '../../common/guards/roles.guard';
 import { Roles } from '../../common/decorators/roles.decorator';
-import { UserRole } from '../users/interfaces/user.interface';
+import { UserRole } from '../users/entities/user.entity'; // Corrected import path
 import { Request } from 'express';
-import { JwtPayload } from '../../common/interfaces/jwt-payload.interface'; // Correct path and updated interface
+import { JwtPayload } from '../../common/interfaces/jwt-payload.interface';
 
 @Controller('attendants')
 @UseGuards(AuthGuard('jwt'), RolesGuard)
@@ -33,22 +32,20 @@ export class AttendantsController {
   @Roles(UserRole.ATTENDANT)
   async getCurrentAttendant(@Req() req: Request) {
     if (!req.user) {
-      throw new UnauthorizedException('User not authenticated'); // More accurate exception
+      throw new UnauthorizedException('User not authenticated');
     }
 
     const payload = req.user as JwtPayload;
     try {
-      // Use payload.id as the attendant's ID
       const attendant = await this.attendantsService.findOne(payload.id);
       return {
         id: attendant.id,
         code: attendant.code,
         name: attendant.name,
-        station: attendant.station, // Station object
+        station: attendant.station,
         createdAt: attendant.createdAt,
       };
     } catch (error) {
-      // Log the actual error for debugging
       console.error('Error fetching current attendant:', error);
       throw new NotFoundException('Attendant not found or access denied');
     }
@@ -58,20 +55,19 @@ export class AttendantsController {
   @Roles(UserRole.ADMIN, UserRole.MANAGER, UserRole.ATTENDANT)
   async findOne(@Param('id') id: string, @Req() req: Request) {
     if (!req.user) {
-      throw new UnauthorizedException('User not authenticated'); // More accurate exception
+      throw new UnauthorizedException('User not authenticated');
     }
 
     const payload = req.user as JwtPayload;
     const numericId = parseInt(id, 10);
 
-    // Security check: Attendant can only view their own details
     if (
       (payload.role as UserRole) === UserRole.ATTENDANT &&
-      payload.id !== numericId // <--- Use payload.id here
+      payload.id !== numericId
     ) {
       throw new ForbiddenException(
         'You can only view your own attendant profile.',
-      ); // More specific error
+      );
     }
 
     return this.attendantsService.findOne(numericId);

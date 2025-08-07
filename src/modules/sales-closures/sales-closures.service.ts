@@ -5,7 +5,13 @@ import {
   ForbiddenException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, FindManyOptions } from 'typeorm';
+import {
+  Repository,
+  FindManyOptions,
+  Between,
+  MoreThanOrEqual,
+  LessThanOrEqual,
+} from 'typeorm';
 import {
   SalesClosure,
   SalesClosureStatus,
@@ -13,11 +19,8 @@ import {
 import { CreateSalesClosureDto, UpdateSalesClosureDto } from './dto';
 import { Attendant } from '../attendants/entities/attendant.entity';
 import { Station } from '../stations/entities/station.entity';
-// Removed direct import of User from './entities/user.entity' to avoid circular dependency issues
-// when importing RequestUser from '../users/interfaces/user.interface'.
-// We'll primarily use RequestUser for authenticated user data in service methods.
-import { UserRole } from '../users/entities/user.entity'; // Keep for enum reference
-import { RequestUser } from '../users/interfaces/user.interface'; // Import RequestUser
+import { UserRole } from '../users/entities/user.entity';
+import { RequestUser } from '../users/interfaces/user.interface';
 
 @Injectable()
 export class SalesClosuresService {
@@ -28,16 +31,8 @@ export class SalesClosuresService {
     private attendantsRepository: Repository<Attendant>,
     @InjectRepository(Station)
     private stationsRepository: Repository<Station>,
-    // Removed @InjectRepository(User) as it's not directly needed for most operations here
-    // If you need to fetch full User entities within this service (e.g., for managerApprovedBy field population if not done via relation),
-    // you would inject UsersService instead of the raw User Repository to prevent circular dependencies.
-    // For now, managerApprovedBy is handled by saving the ID, and TypeORM relations will load the User entity.
   ) {}
 
-  /**
-   * Attendant submits their daily sales closure report.
-   * Ensures only one report per attendant per day.
-   */
   async create(
     attendantId: number,
     stationId: number,
@@ -45,8 +40,6 @@ export class SalesClosuresService {
   ): Promise<SalesClosure> {
     const { date } = createSalesClosureDto;
 
-    // Check if attendant and station exist (simple existence check for IDs)
-    // You could load full entities if more properties are needed, but for validation, ID is enough.
     const attendantExists = await this.attendantsRepository.count({
       where: { id: attendantId },
     });
@@ -62,7 +55,6 @@ export class SalesClosuresService {
       throw new NotFoundException(`Station with ID ${stationId} not found.`);
     }
 
-    // Ensure the attendant is assigned to the station they are reporting for (security check)
     const attendant = await this.attendantsRepository.findOne({
       where: { id: attendantId },
       relations: ['station'],
@@ -73,7 +65,6 @@ export class SalesClosuresService {
       );
     }
 
-    // Check for existing report for the same attendant and date
     const existingReport = await this.salesClosuresRepository.findOne({
       where: { attendantId: attendantId, date: date },
     });
@@ -88,25 +79,25 @@ export class SalesClosuresService {
       ...createSalesClosureDto,
       attendantId: attendantId,
       stationId: stationId,
-      status: SalesClosureStatus.PENDING, // Always pending on submission
+      status: SalesClosureStatus.PENDING,
     });
 
     return this.salesClosuresRepository.save(salesClosure);
   }
 
-  /**
-   * Admin sees all sales closures. Manager sees sales closures for their station. Attendant sees their own.
-   */
   async findAll(
     requestingUser: RequestUser,
     stationId?: number,
+    startDate?: string,
+    endDate?: string,
+    status?: string,
   ): Promise<SalesClosure[]> {
-    // Changed User to RequestUser
     const queryOptions: FindManyOptions<SalesClosure> = {
       relations: ['attendant', 'station', 'managerApprovedBy'],
       order: {
-        submittedAt: 'DESC', // Order by submission date, newest first
+        submittedAt: 'DESC',
       },
+      where: {},
     };
 
     if (requestingUser.role === UserRole.MANAGER) {
@@ -115,27 +106,68 @@ export class SalesClosuresService {
       }
       queryOptions.where = { stationId: requestingUser.stationId };
     } else if (requestingUser.role === UserRole.ADMIN) {
-      // Admin can filter by stationId if provided in query
       if (stationId) {
         queryOptions.where = { stationId: stationId };
       }
     } else if (requestingUser.role === UserRole.ATTENDANT) {
-      // An attendant can only see their own sales closures
-      queryOptions.where = { attendantId: requestingUser.id }; // Assuming attendant's JWT has their attendant ID as user.id
+      queryOptions.where = { attendantId: requestingUser.id };
+    }
+
+    if (startDate || endDate) {
+      try {
+        if (startDate && endDate) {
+          const start = new Date(startDate);
+          const end = new Date(endDate);
+
+          if (isNaN(start.getTime()) || isNaN(end.getTime())) {
+            throw new BadRequestException(
+              'Invalid date format. Use YYYY-MM-DD.',
+            );
+          }
+
+          (queryOptions.where as any).date = Between(start, end); // Cast to any to allow Date object
+        } else if (startDate) {
+          const start = new Date(startDate);
+          if (isNaN(start.getTime())) {
+            throw new BadRequestException(
+              'Invalid date format. Use YYYY-MM-DD.',
+            );
+          }
+          (queryOptions.where as any).date = MoreThanOrEqual(start); // Cast to any to allow Date object
+        } else if (endDate) {
+          const end = new Date(endDate);
+          if (isNaN(end.getTime())) {
+            throw new BadRequestException(
+              'Invalid date format. Use YYYY-MM-DD.',
+            );
+          }
+          (queryOptions.where as any).date = LessThanOrEqual(end); // Cast to any to allow Date object
+        }
+      } catch (error) {
+        if (error instanceof BadRequestException) {
+          throw error;
+        }
+        throw new BadRequestException('Invalid date format. Use YYYY-MM-DD.');
+      }
+    }
+
+    if (
+      status &&
+      Object.values(SalesClosureStatus).includes(status as SalesClosureStatus)
+    ) {
+      queryOptions.where = {
+        ...queryOptions.where,
+        status: status as SalesClosureStatus,
+      };
     }
 
     return this.salesClosuresRepository.find(queryOptions);
   }
 
-  /**
-   * Get a single sales closure report.
-   * Admins can see any. Managers can see reports from their station. Attendants see their own.
-   */
   async findOne(
     id: number,
     requestingUser: RequestUser,
   ): Promise<SalesClosure> {
-    // Changed User to RequestUser
     const salesClosure = await this.salesClosuresRepository.findOne({
       where: { id },
       relations: ['attendant', 'station', 'managerApprovedBy'],
@@ -147,7 +179,6 @@ export class SalesClosuresService {
       );
     }
 
-    // Authorization check
     if (requestingUser.role === UserRole.MANAGER) {
       if (
         !requestingUser.stationId ||
@@ -158,26 +189,21 @@ export class SalesClosuresService {
         );
       }
     } else if (requestingUser.role === UserRole.ATTENDANT) {
-      // Assuming attendant's JWT payload has their attendant ID as user.id
       if (salesClosure.attendantId !== requestingUser.id) {
         throw new ForbiddenException(
           'You are not authorized to view this sales closure report.',
         );
       }
     }
-    // Admin can view any, no additional check needed
 
     return salesClosure;
   }
 
-  /**
-   * Manager approves or rejects a sales closure report.
-   */
   async updateStatus(
     id: number,
     updateSalesClosureDto: UpdateSalesClosureDto,
     requestingManagerId: number,
-    requestingManagerStationId: number,
+    requestingManagerStationId: number | null, // Updated to accept null
   ): Promise<SalesClosure> {
     const salesClosure = await this.salesClosuresRepository.findOne({
       where: { id },
@@ -189,21 +215,22 @@ export class SalesClosuresService {
       );
     }
 
-    // Ensure manager is authorized for this station
-    if (salesClosure.stationId !== requestingManagerStationId) {
+    // Skip station check for admins (when requestingManagerStationId is null)
+    if (
+      requestingManagerStationId !== null &&
+      salesClosure.stationId !== requestingManagerStationId
+    ) {
       throw new ForbiddenException(
         'You are not authorized to approve/reject reports for this station.',
       );
     }
 
-    // Only pending reports can be updated
     if (salesClosure.status !== SalesClosureStatus.PENDING) {
       throw new BadRequestException(
         `Sales closure report is already ${salesClosure.status}. Cannot update status.`,
       );
     }
 
-    // Update status and approval details
     salesClosure.status = updateSalesClosureDto.status || salesClosure.status;
     salesClosure.approvalNotes =
       updateSalesClosureDto.approvalNotes || salesClosure.approvalNotes;
@@ -213,9 +240,6 @@ export class SalesClosuresService {
     return this.salesClosuresRepository.save(salesClosure);
   }
 
-  /**
-   * Delete a sales closure report (Admin only).
-   */
   async remove(id: number): Promise<void> {
     const result = await this.salesClosuresRepository.delete(id);
     if (result.affected === 0) {
