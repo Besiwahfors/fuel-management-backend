@@ -1,3 +1,5 @@
+// C:\Users\pribe\fuel-management-backend\src\modules\transactions\transactions.controller.ts
+
 import {
   Controller,
   Post,
@@ -11,8 +13,6 @@ import {
   BadRequestException,
   ForbiddenException,
   NotFoundException,
-  HttpCode,
-  HttpStatus,
 } from '@nestjs/common';
 import { TransactionsService } from './transactions.service';
 import { CreateTransactionDto } from './dto/create-transaction.dto';
@@ -63,39 +63,8 @@ export class TransactionsController {
     }
   }
 
-  @Get('korba-callback')
-  @HttpCode(HttpStatus.OK)
-  async handleKorbaCallback(
-    @Query('transaction_id') korbaTransactionId: string,
-    @Query('status') status: string,
-    @Query('message') message: string,
-    @Query('amount') amount: string,
-    @Query('hmac') hmac: string,
-    @Req() req: Request,
-  ) {
-    console.log('Incoming Korba Callback Query Params:', req.query);
-
-    try {
-      await this.transactionsService.handleKorbaCallback(
-        korbaTransactionId,
-        status,
-        message,
-        amount,
-        hmac,
-        req.query as Record<string, any>,
-      );
-      return { success: true, message: 'Callback processed successfully' };
-    } catch (error) {
-      console.error(
-        `Error processing Korba callback for ID ${korbaTransactionId}:`,
-        error.message,
-      );
-      return {
-        success: false,
-        message: 'Error processing callback internally',
-      };
-    }
-  }
+  // NOTE: The @Get('korba-callback') method has been removed completely.
+  // The YefelPOS integration does not use a callback endpoint.
 
   @Get('reports')
   generateReport(@Query() dateRange: DateRangeDto, @Req() req: Request) {
@@ -135,8 +104,8 @@ export class TransactionsController {
     @Param('attendantId') attendantId: string,
     @Req() req: Request,
     @Query('status') status?: TransactionStatus,
-    @Query('startDate') startDate?: string, // Added
-    @Query('endDate') endDate?: string, // Added
+    @Query('startDate') startDate?: string,
+    @Query('endDate') endDate?: string,
   ) {
     const authenticatedEntity = this.validateAuthenticatedEntity(req);
     const requestedAttendantId = this.parseId(attendantId, 'Attendant');
@@ -153,8 +122,8 @@ export class TransactionsController {
     return this.transactionsService.findByAttendant(
       requestedAttendantId,
       status,
-      startDate, // Pass to service
-      endDate, // Pass to service
+      startDate,
+      endDate,
     );
   }
 

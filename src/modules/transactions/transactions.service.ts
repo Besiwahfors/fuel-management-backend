@@ -20,7 +20,7 @@ import { User } from '../users/entities/user.entity';
 import { Station } from '../stations/entities/station.entity';
 import { Attendant } from '../attendants/entities/attendant.entity';
 import { DateRangeDto } from './dto/date-range.dto';
-import { KorbaService } from '../korba/korba.service';
+import { YefelposService } from '../korba/yefelpos.service';
 import { DeepPartial } from 'typeorm';
 
 @Injectable()
@@ -36,7 +36,7 @@ export class TransactionsService {
     private stationsRepository: Repository<Station>,
     @InjectRepository(Attendant)
     private attendantsRepository: Repository<Attendant>,
-    private korbaService: KorbaService,
+    private yefelposService: YefelposService,
   ) {}
 
   async create(
@@ -83,51 +83,42 @@ export class TransactionsService {
 
         newTransaction = await this.transactionsRepository.save(newTransaction);
 
-        const internalTransactionId = newTransaction.id;
-
-        let korbaNetworkCode: string;
+        let networkCode: string;
         switch (createDto.mobileMoneyProvider.toUpperCase()) {
           case 'MTN':
-            korbaNetworkCode = 'MTN';
+            networkCode = 'mtn';
             break;
           case 'VODAFONE':
-            korbaNetworkCode = 'VOD';
+            networkCode = 'vdf';
             break;
           case 'AIRTELTIGO':
-            korbaNetworkCode = 'TIG';
-            break;
-          case 'VISA / MASTER CARD':
-            korbaNetworkCode = 'CRD';
+            networkCode = 'tgo';
             break;
           default:
             throw new BadRequestException('Unsupported mobile money provider.');
         }
 
         try {
-          const korbaResult = await this.korbaService.initiateMomoPayment(
+          const yefelposResult = await this.yefelposService.initiatePayment(
             createDto.amount,
             createDto.customerNumber,
-            korbaNetworkCode,
-            internalTransactionId.toString(),
+            networkCode,
+            `INV-${newTransaction.id}`,
           );
 
-          newTransaction.korbaTransactionId = korbaResult.korbaTransactionId;
-          newTransaction.korbaRawResponse = korbaResult.korbaResponse;
+          newTransaction.korbaTransactionId = yefelposResult.transactionId;
+          newTransaction.korbaRawResponse = JSON.stringify(
+            yefelposResult.rawResponse,
+          );
           await this.transactionsRepository.save(newTransaction);
 
           return newTransaction;
-        } catch (korbaError) {
+        } catch (error) {
           newTransaction.status = TransactionStatus.FAILED;
-          newTransaction.errorMessage =
-            korbaError.message || 'Failed to initiate payment with Korba.';
-
-          newTransaction.korbaRawResponse =
-            korbaError?.response?.data || korbaError.message;
-
+          newTransaction.errorMessage = error.message;
           await this.transactionsRepository.save(newTransaction);
           this.logger.error(
-            `Korba initiation failed for transaction ${newTransaction.id}: ${newTransaction.errorMessage}`,
-            newTransaction.korbaRawResponse,
+            `Yefelpos initiation failed for transaction ${newTransaction.id}: ${newTransaction.errorMessage}`,
           );
           throw new InternalServerErrorException(newTransaction.errorMessage);
         }
@@ -136,66 +127,11 @@ export class TransactionsService {
       }
     } catch (error: any) {
       this.logger.error(
-        `Error during transaction creation/payment initiation: ${error.message}`,
+        `Error during transaction creation: ${error.message}`,
         error.stack,
       );
       throw error;
     }
-  }
-
-  async handleKorbaCallback(
-    korbaTransactionId: string,
-    status: string,
-    message: string,
-    amount: string,
-    hmac: string,
-    query: Record<string, any>,
-  ): Promise<void> {
-    this.logger.log(
-      `Received Korba Callback: ID: ${korbaTransactionId}, Status: ${status}, Message: ${message}, Amount: ${amount}`,
-    );
-
-    const isHmacValid = this.korbaService.verifyCallbackHmac(hmac, query);
-    if (!isHmacValid) {
-      this.logger.error(
-        `HMAC verification failed for callback with ID: ${korbaTransactionId}`,
-      );
-      return;
-    }
-
-    const transaction = await this.transactionsRepository.findOne({
-      where: { korbaTransactionId },
-    });
-
-    if (!transaction) {
-      this.logger.error(
-        `Transaction with Korba ID ${korbaTransactionId} not found.`,
-      );
-      return;
-    }
-
-    const callbackAmount = parseFloat(amount).toFixed(1);
-    const storedAmount = transaction.amount.toFixed(1);
-
-    if (callbackAmount !== storedAmount) {
-      this.logger.warn(
-        `Amount mismatch for transaction ${transaction.id}: Korba sent ${amount}, DB has ${transaction.amount}`,
-      );
-      transaction.errorMessage = `Amount mismatch: Korba ${amount}, App ${transaction.amount}`;
-      transaction.status = TransactionStatus.FAILED;
-    } else if (status.toUpperCase() === 'SUCCESS') {
-      transaction.status = TransactionStatus.COMPLETED;
-      transaction.errorMessage = undefined;
-    } else {
-      transaction.status = TransactionStatus.FAILED;
-      transaction.errorMessage =
-        message || 'Payment failed via Korba callback.';
-    }
-
-    await this.transactionsRepository.save(transaction);
-    this.logger.log(
-      `Transaction ${transaction.id} updated to status: ${transaction.status}`,
-    );
   }
 
   findAll(

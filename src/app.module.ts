@@ -7,7 +7,7 @@ import { StationsModule } from './modules/stations/stations.module';
 import { AttendantsModule } from './modules/attendants/attendants.module';
 import { TransactionsModule } from './modules/transactions/transactions.module';
 import { SettingsModule } from './modules/settings/settings.module';
-import { KorbaModule } from './modules/korba/korba.module';
+import { YefelposModule } from './modules/korba/yefelpos.module';
 import { SalesClosuresModule } from './modules/sales-closures/sales-closures.module';
 import * as Joi from 'joi';
 import { AppConfig } from './config/configuration.interface';
@@ -29,10 +29,8 @@ import { AppConfig } from './config/configuration.interface';
         SSL_MODE: Joi.string()
           .valid('require', 'allow', 'prefer', 'disable')
           .default('disable'),
-        KORBA_HMAC_SECRET_KEY: Joi.string().required(),
-        KORBA_HMAC_CLIENT_KEY: Joi.string().required(),
         KORBA_CLIENT_ID: Joi.number().required(),
-        KORBA_CALLBACK_URL: Joi.string().uri().required(),
+        YEFELPOS_BASE_URL: Joi.string().uri().required(),
         DB_SSL: Joi.boolean().default(false),
       }),
       validationOptions: {
@@ -67,7 +65,7 @@ import { AppConfig } from './config/configuration.interface';
     AttendantsModule,
     TransactionsModule,
     SettingsModule,
-    KorbaModule,
+    YefelposModule,
     SalesClosuresModule,
   ],
 })
